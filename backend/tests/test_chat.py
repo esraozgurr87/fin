@@ -4,10 +4,22 @@ import os
 
 os.environ["LLM_MOCK"] = "true"
 
+import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
+from app import chat
 from app.main import app
+from app.market.cache import price_cache
+
+
+@pytest.fixture(autouse=True)
+def seed_prices():
+    """Seed the price cache with test prices."""
+    price_cache.update("AAPL", 150.0)
+    price_cache.update("TSLA", 250.0)
+    yield
+    price_cache._prices.clear()
 
 
 @pytest_asyncio.fixture
@@ -40,7 +52,7 @@ async def test_chat_greeting(client):
 
 
 async def test_chat_buy_aapl(client):
-    """Mock buy always buys 10 shares of the matched ticker at $150."""
+    """Mock buy always buys 10 shares of the matched ticker."""
     resp = await client.post("/api/chat", json={"message": "buy some AAPL"})
     assert resp.status_code == 200
     data = resp.json()
@@ -65,16 +77,52 @@ async def test_chat_sell_insufficient(client):
 
 async def test_chat_buy_then_sell(client):
     """Buy then sell should succeed."""
-    # Buy first (10 shares at $150 = $1500)
+    # Buy first (10 shares at $250 = $2500)
     resp = await client.post("/api/chat", json={"message": "buy some TSLA"})
     data = resp.json()
     assert data["trades"][0]["ticker"] == "TSLA"
     assert "Errors" not in data["message"]
 
-    # Sell (10 shares at avg cost)
+    # Sell (10 shares at the current price)
     resp = await client.post("/api/chat", json={"message": "sell some TSLA"})
     data = resp.json()
     assert "Insufficient" not in data["message"]
+
+
+async def test_chat_trades_at_current_price(client):
+    """Buys and sells both use the price in the cache at the time."""
+    await client.post("/api/chat", json={"message": "buy some TSLA"})
+    portfolio = (await client.get("/api/portfolio")).json()
+    assert portfolio["positions"][0]["avg_cost"] == 250.0
+    assert portfolio["cash_balance"] == 7500.0
+
+    price_cache.update("TSLA", 300.0)
+    await client.post("/api/chat", json={"message": "sell some TSLA"})
+    portfolio = (await client.get("/api/portfolio")).json()
+    assert portfolio["positions"] == []
+    assert portfolio["cash_balance"] == 10500.0
+
+
+async def test_chat_buy_without_price(client):
+    """A ticker with no price can't be traded."""
+    resp = await client.post("/api/chat", json={"message": "buy some NVDA"})
+    assert "No price available for NVDA" in resp.json()["message"]
+    portfolio = (await client.get("/api/portfolio")).json()
+    assert portfolio["positions"] == []
+    assert portfolio["cash_balance"] == 10000.0
+
+
+async def test_chat_negative_quantity(client, monkeypatch):
+    """A negative quantity is refused and leaves the cash alone."""
+    trade = chat.TradeAction(ticker="AAPL", side="buy", quantity=-5)
+    response = chat.ChatResponse(message="Buying.", trades=[trade])
+    monkeypatch.setattr(chat, "_mock_response", lambda message: response)
+
+    resp = await client.post("/api/chat", json={"message": "buy -5 AAPL"})
+    assert "Quantity must be positive" in resp.json()["message"]
+    portfolio = (await client.get("/api/portfolio")).json()
+    assert portfolio["positions"] == []
+    assert portfolio["cash_balance"] == 10000.0
 
 
 async def test_chat_buy_insufficient_cash(client):
