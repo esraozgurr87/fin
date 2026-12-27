@@ -10,6 +10,7 @@ vi.mock("recharts", () => ({
   XAxis: () => null,
   YAxis: () => null,
   Tooltip: () => null,
+  Treemap: () => null,
 }));
 
 // Mock lightweight-charts
@@ -37,11 +38,12 @@ vi.mock("@/lib/api", () => ({
     addTicker: vi.fn(),
     removeTicker: vi.fn(),
     chat: vi.fn(),
+    getChatHistory: vi.fn(),
   },
   apiFetch: vi.fn(),
 }));
 
-import { api } from "@/lib/api";
+import { api, type PortfolioResponse } from "@/lib/api";
 import Home from "@/app/page";
 
 describe("Portfolio Page Integration", () => {
@@ -50,6 +52,7 @@ describe("Portfolio Page Integration", () => {
     MockEventSource.instances = [];
     vi.mocked(api.getWatchlist).mockResolvedValue([]);
     vi.mocked(api.getPortfolioHistory).mockResolvedValue([]);
+    vi.mocked(api.getChatHistory).mockResolvedValue([]);
   });
 
   it("fetches portfolio data and renders in header", async () => {
@@ -90,9 +93,7 @@ describe("Portfolio Page Integration", () => {
 
     expect(await screen.findByText("$8,165.40")).toBeInTheDocument();
     expect(await screen.findByText("$10,000.00")).toBeInTheDocument();
-    // AAPL appears in both heatmap and positions table
-    const tickers = await screen.findAllByText("AAPL");
-    expect(tickers.length).toBeGreaterThanOrEqual(1);
+    expect(await screen.findByRole("cell", { name: "AAPL" })).toBeInTheDocument();
   });
 
   it("refreshes portfolio after trade execution", async () => {
@@ -147,10 +148,13 @@ describe("Portfolio Page Integration", () => {
       });
     });
 
-    // Portfolio should refresh after trade
+    // Portfolio and P&L chart should refresh after trade
     await waitFor(() => {
       expect(api.getPortfolio).toHaveBeenCalledTimes(2);
     });
+    expect(api.getPortfolioHistory).toHaveBeenCalledTimes(2);
+    // The new position
+    expect(await screen.findByRole("cell", { name: "AAPL" })).toBeInTheDocument();
   });
 
   it("handles API failure gracefully", async () => {
@@ -222,7 +226,7 @@ describe("Portfolio Page Integration", () => {
       .mockResolvedValueOnce([{ ticker: "AAPL" }, { ticker: "PYPL" }]);
     vi.mocked(api.chat).mockResolvedValue({
       message: "Done.",
-      watchlist_changes: [{ ticker: "PYPL", action: "add" }],
+      watchlist_changes: [{ ticker: "PYPL", action: "add", status: "executed" }],
     });
 
     render(<Home />);
@@ -236,5 +240,31 @@ describe("Portfolio Page Integration", () => {
 
     expect(await screen.findByText("PYPL")).toBeInTheDocument();
     expect(api.getPortfolio).toHaveBeenCalledTimes(2);
+    expect(api.getPortfolioHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores a portfolio response that was requested before the trade", async () => {
+    const portfolio = (cash_balance: number) => ({ cash_balance, total_value: 1, positions: [] });
+    let resolveFirst: (value: PortfolioResponse) => void;
+    vi.mocked(api.getPortfolio)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }))
+      .mockResolvedValueOnce(portfolio(8000));
+    vi.mocked(api.trade).mockResolvedValue({
+      id: "test-id",
+      ticker: "AAPL",
+      side: "buy",
+      quantity: 10,
+      price: 200,
+      executed_at: "2026-01-01T00:00:00Z",
+    });
+
+    render(<Home />);
+    fireEvent.change(screen.getByPlaceholderText("Ticker"), { target: { value: "AAPL" } });
+    fireEvent.change(screen.getByPlaceholderText("Qty"), { target: { value: "10" } });
+    fireEvent.click(screen.getByText("BUY"));
+    expect(await screen.findByText("$8,000.00")).toBeInTheDocument();
+
+    await act(async () => resolveFirst(portfolio(10000)));
+    expect(screen.getByText("$8,000.00")).toBeInTheDocument();
   });
 });

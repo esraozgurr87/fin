@@ -1,13 +1,18 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
-import { api, ChatResponse } from "@/lib/api";
+import {
+  api,
+  type ChatActions,
+  type TradeResult,
+  type WatchlistResult,
+} from "@/lib/api";
+import { formatQuantity } from "@/lib/format";
 
 interface ChatMessage {
   role: "user" | "assistant";
   content: string;
-  actions?: ChatResponse["trades"];
-  watchlistChanges?: ChatResponse["watchlist_changes"];
+  actions?: ChatActions | null;
 }
 
 interface ChatPanelProps {
@@ -26,9 +31,23 @@ export default function ChatPanel({ onDataRefresh }: ChatPanelProps) {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, []);
 
+  // Expanding the panel mounts the list again, scrolled to the top
   useEffect(() => {
     scrollToBottom();
-  }, [messages, loading, scrollToBottom]);
+  }, [messages, loading, collapsed, scrollToBottom]);
+
+  useEffect(() => {
+    let stale = false;
+    api.getChatHistory().then((history) => {
+      // Keep anything sent while the history was loading
+      if (!stale) setMessages((prev) => [...history, ...prev]);
+    }).catch(() => {
+      // The chat still works without its history
+    });
+    return () => {
+      stale = true;
+    };
+  }, []);
 
   async function handleSend() {
     const text = input.trim();
@@ -42,20 +61,16 @@ export default function ChatPanel({ onDataRefresh }: ChatPanelProps) {
       const res = await api.chat(text);
       setMessages((prev) => [
         ...prev,
-        {
-          role: "assistant",
-          content: res.message,
-          actions: res.trades,
-          watchlistChanges: res.watchlist_changes,
-        },
+        { role: "assistant", content: res.message, actions: res },
       ]);
       if (res.trades?.length || res.watchlist_changes?.length) {
         onDataRefresh?.();
       }
-    } catch {
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : "failed to get response.";
       setMessages((prev) => [
         ...prev,
-        { role: "assistant", content: "Error: failed to get response." },
+        { role: "assistant", content: `Error: ${reason}` },
       ]);
     } finally {
       setLoading(false);
@@ -138,6 +153,8 @@ export default function ChatPanel({ onDataRefresh }: ChatPanelProps) {
 
 function MessageBubble({ message }: { message: ChatMessage }) {
   const isUser = message.role === "user";
+  const trades = message.actions?.trades ?? [];
+  const watchlistChanges = message.actions?.watchlist_changes ?? [];
 
   return (
     <div className={isUser ? "flex justify-end" : ""}>
@@ -150,26 +167,18 @@ function MessageBubble({ message }: { message: ChatMessage }) {
       >
         <p className="whitespace-pre-wrap">{message.content}</p>
 
-        {message.actions && message.actions.length > 0 && (
+        {trades.length > 0 && (
           <div className="mt-2 space-y-1">
-            {message.actions.map((t, i) => (
-              <ActionBadge
-                key={i}
-                text={`${t.side === "buy" ? "Bought" : "Sold"} ${t.quantity} ${t.ticker}`}
-                variant={t.side === "buy" ? "green" : "red"}
-              />
+            {trades.map((t, i) => (
+              <TradeBadge key={i} trade={t} />
             ))}
           </div>
         )}
 
-        {message.watchlistChanges && message.watchlistChanges.length > 0 && (
+        {watchlistChanges.length > 0 && (
           <div className="mt-2 space-y-1">
-            {message.watchlistChanges.map((w, i) => (
-              <ActionBadge
-                key={i}
-                text={`${w.action === "add" ? "Added" : "Removed"} ${w.ticker} ${w.action === "add" ? "to" : "from"} watchlist`}
-                variant="blue"
-              />
+            {watchlistChanges.map((w, i) => (
+              <WatchlistBadge key={i} change={w} />
             ))}
           </div>
         )}
@@ -178,11 +187,40 @@ function MessageBubble({ message }: { message: ChatMessage }) {
   );
 }
 
-function ActionBadge({ text, variant }: { text: string; variant: "green" | "red" | "blue" }) {
+function TradeBadge({ trade }: { trade: TradeResult }) {
+  const { status, error, side, ticker } = trade;
+  const order = `${formatQuantity(trade.quantity)} ${ticker}`;
+  if (status !== "executed") {
+    // The side is whatever the AI asked for, which may be why it failed
+    return <FailedBadge action={`Trade (${side} ${order})`} error={error} />;
+  }
+  return side === "buy" ? (
+    <ActionBadge text={`Bought ${order}`} variant="green" />
+  ) : (
+    <ActionBadge text={`Sold ${order}`} variant="red" />
+  );
+}
+
+function WatchlistBadge({ change }: { change: WatchlistResult }) {
+  const { status, error, action, ticker } = change;
+  if (status !== "executed") {
+    return <FailedBadge action={`Watchlist change (${action} ${ticker})`} error={error} />;
+  }
+  const text =
+    action === "add" ? `Added ${ticker} to watchlist` : `Removed ${ticker} from watchlist`;
+  return <ActionBadge text={text} variant="blue" />;
+}
+
+function FailedBadge({ action, error }: { action: string; error?: string | null }) {
+  return <ActionBadge text={`${action} failed${error ? `: ${error}` : ""}`} variant="yellow" />;
+}
+
+function ActionBadge({ text, variant }: { text: string; variant: "green" | "red" | "blue" | "yellow" }) {
   const colors = {
     green: "bg-green/15 text-green border-green/30",
     red: "bg-red/15 text-red border-red/30",
     blue: "bg-accent-blue/15 text-accent-blue border-accent-blue/30",
+    yellow: "bg-accent-yellow/15 text-accent-yellow border-accent-yellow/30",
   };
 
   return (

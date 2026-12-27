@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import TradeBar from "@/components/TradeBar";
 
@@ -133,7 +133,7 @@ describe("TradeBar", () => {
 
   it("shows error on API failure", async () => {
     vi.mocked(api.trade).mockRejectedValue(
-      new Error("API 400: Insufficient cash")
+      new Error("Insufficient cash")
     );
 
     render(<TradeBar onTradeExecuted={onTradeExecuted} />);
@@ -147,7 +147,7 @@ describe("TradeBar", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("Error: API 400: Insufficient cash")
+        screen.getByText("Error: Insufficient cash")
       ).toBeInTheDocument();
     });
     expect(onTradeExecuted).not.toHaveBeenCalled();
@@ -219,5 +219,63 @@ describe("TradeBar", () => {
         side: "buy",
       });
     });
+  });
+
+  it.each([
+    ["0.5", 0.5],
+    ["1.9", 1.9],
+    [".25", 0.25],
+  ])("sends the fractional quantity %s unchanged", async (typed, quantity) => {
+    vi.mocked(api.trade).mockResolvedValue({
+      id: "t6",
+      ticker: "AAPL",
+      side: "sell",
+      quantity,
+      price: 150.0,
+      executed_at: "2026-01-01T00:00:00Z",
+    });
+
+    render(<TradeBar onTradeExecuted={onTradeExecuted} />);
+    const qtyInput = screen.getByPlaceholderText<HTMLInputElement>("Qty");
+    fireEvent.change(screen.getByPlaceholderText("Ticker"), { target: { value: "AAPL" } });
+    fireEvent.change(qtyInput, { target: { value: typed } });
+    // The browser must not mark a fraction as invalid either
+    expect(qtyInput.validity.valid).toBe(true);
+    fireEvent.click(screen.getByText("SELL"));
+
+    expect(await screen.findByText(`SELL ${quantity} AAPL @ $150.00`)).toBeInTheDocument();
+    expect(api.trade).toHaveBeenCalledWith({ ticker: "AAPL", quantity, side: "sell" });
+  });
+
+  it("does not call api.trade with a negative quantity", () => {
+    render(<TradeBar onTradeExecuted={onTradeExecuted} />);
+    fireEvent.change(screen.getByPlaceholderText("Ticker"), { target: { value: "AAPL" } });
+    fireEvent.change(screen.getByPlaceholderText("Qty"), { target: { value: "-0.5" } });
+    fireEvent.click(screen.getByText("BUY"));
+
+    expect(api.trade).not.toHaveBeenCalled();
+  });
+
+  it("shows an error for its full time, even right after another status", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(api.trade)
+        .mockRejectedValueOnce(new Error("First"))
+        .mockRejectedValueOnce(new Error("Second"));
+      render(<TradeBar onTradeExecuted={onTradeExecuted} />);
+      fireEvent.change(screen.getByPlaceholderText("Ticker"), { target: { value: "AAPL" } });
+      fireEvent.change(screen.getByPlaceholderText("Qty"), { target: { value: "1" } });
+
+      await act(async () => fireEvent.click(screen.getByText("BUY")));
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      await act(async () => fireEvent.click(screen.getByText("BUY")));
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(screen.getByText("Error: Second")).toBeInTheDocument();
+
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(screen.queryByText("Error: Second")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

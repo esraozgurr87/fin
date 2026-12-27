@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import Header from "@/components/Header";
 import Panel from "@/components/Panel";
 import ChatPanel from "@/components/ChatPanel";
@@ -20,10 +20,14 @@ function usePortfolio() {
     positions: [],
   });
 
+  const lastRequest = useRef(0);
+
   const refresh = useCallback(async () => {
+    const request = ++lastRequest.current;
     try {
       const data = await api.getPortfolio();
-      setPortfolio(data);
+      // A poll sent before a trade must not overwrite the refresh sent after it
+      if (request === lastRequest.current) setPortfolio(data);
     } catch {
       // API not available yet
     }
@@ -54,13 +58,20 @@ export default function Home() {
   const { prices, connectionStatus, priceHistory } = useMarketData();
   const [selectedTicker, setSelectedTicker] = useState<string | null>(null);
   const [watchlistKey, setWatchlistKey] = useState(0);
+  const [historyKey, setHistoryKey] = useState(0);
   const { portfolio, refresh: refreshPortfolio } = usePortfolio();
+
+  // The backend records a portfolio snapshot with every trade
+  const refreshAfterTrade = useCallback(() => {
+    refreshPortfolio();
+    setHistoryKey((k) => k + 1);
+  }, [refreshPortfolio]);
 
   // The AI can change both the portfolio and the watchlist
   const refreshAfterChat = useCallback(() => {
-    refreshPortfolio();
+    refreshAfterTrade();
     setWatchlistKey((k) => k + 1);
-  }, [refreshPortfolio]);
+  }, [refreshAfterTrade]);
 
   return (
     <div className="flex h-screen flex-col overflow-hidden">
@@ -100,7 +111,7 @@ export default function Home() {
                 <PortfolioHeatmap positions={portfolio.positions} prices={prices} />
               </Panel>
               <Panel title="P&L" className="flex min-w-0 flex-col">
-                <PnlChart />
+                <PnlChart refreshKey={historyKey} />
               </Panel>
               <Panel title="Positions" className="min-w-0 overflow-auto">
                 <PositionsTable positions={portfolio.positions} prices={prices} />
@@ -109,7 +120,7 @@ export default function Home() {
 
             {/* Trade bar */}
             <Panel title="Trade" className="flex flex-col @xl:col-span-2 @4xl:col-span-3">
-              <TradeBar onTradeExecuted={refreshPortfolio} />
+              <TradeBar onTradeExecuted={refreshAfterTrade} />
             </Panel>
           </div>
         </div>

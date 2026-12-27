@@ -2,6 +2,7 @@
 
 import type { Position } from "@/lib/api";
 import type { PriceMap } from "@/hooks/useMarketData";
+import { formatQuantity } from "@/lib/format";
 
 interface PositionsTableProps {
   positions: Position[];
@@ -40,7 +41,7 @@ export default function PositionsTable({ positions, prices }: PositionsTableProp
             return (
               <tr key={pos.ticker} className="border-t border-border">
                 <td className="py-1 pr-2 font-semibold text-accent-yellow">{pos.ticker}</td>
-                <td className="py-1 pr-2 text-right">{pos.quantity}</td>
+                <td className="py-1 pr-2 text-right">{formatQuantity(pos.quantity)}</td>
                 <td className="py-1 pr-2 text-right">${pos.avg_cost.toFixed(2)}</td>
                 <td className="py-1 pr-2 text-right">${livePrice.toFixed(2)}</td>
                 <td className={`py-1 pr-2 text-right ${color}`}>

@@ -1,5 +1,22 @@
 const BASE = "/api";
 
+/** Text for a failed response: the "detail" that FastAPI sends, if there is one. */
+async function errorMessage(res: Response): Promise<string> {
+  const body = await res.json().catch(() => null);
+  const detail: unknown = body?.detail;
+  if (typeof detail === "string" && detail) return detail;
+  if (Array.isArray(detail) && detail.length > 0) {
+    // Validation errors: [{ loc: ["body", "quantity"], msg: "..." }]
+    return detail
+      .map(({ loc, msg }: { loc?: unknown[]; msg: string }) => {
+        const field = loc?.[loc.length - 1];
+        return typeof field === "string" ? `${field}: ${msg}` : msg;
+      })
+      .join("; ");
+  }
+  return `Request failed (HTTP ${res.status})`;
+}
+
 export async function apiFetch<T>(
   path: string,
   init?: RequestInit,
@@ -9,7 +26,7 @@ export async function apiFetch<T>(
     ...init,
   });
   if (!res.ok) {
-    throw new Error(`API ${res.status}: ${await res.text()}`);
+    throw new Error(await errorMessage(res));
   }
   return res.json();
 }
@@ -35,6 +52,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ message }),
     }),
+  getChatHistory: () => apiFetch<ChatHistoryItem[]>("/chat/history"),
 };
 
 /* Types matching backend API responses */
@@ -81,8 +99,38 @@ export interface SnapshotResponse {
   recorded_at: string;
 }
 
-export interface ChatResponse {
+interface ActionResult {
+  status: "executed" | "failed";
+  /** Why the action failed. */
+  error?: string | null;
+}
+
+export interface TradeResult extends ActionResult {
+  ticker: string;
+  side: string;
+  quantity: number;
+  /** Fill price. Null if the trade failed. */
+  price?: number | null;
+}
+
+export interface WatchlistResult extends ActionResult {
+  ticker: string;
+  action: string;
+}
+
+export interface ChatActions {
+  trades?: TradeResult[] | null;
+  watchlist_changes?: WatchlistResult[] | null;
+}
+
+export interface ChatResponse extends ChatActions {
   message: string;
-  trades?: { ticker: string; side: string; quantity: number }[];
-  watchlist_changes?: { ticker: string; action: string }[];
+}
+
+export interface ChatHistoryItem {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  actions: ChatActions | null;
+  created_at: string;
 }

@@ -6,7 +6,12 @@ import { api, type SnapshotResponse } from "@/lib/api";
 
 const REFRESH_MS = 30_000;
 
-export default function PnlChart() {
+interface PnlChartProps {
+  /** Change this value to refetch the history now, such as after a trade. */
+  refreshKey?: number;
+}
+
+export default function PnlChart({ refreshKey = 0 }: PnlChartProps) {
   const [snapshots, setSnapshots] = useState<SnapshotResponse[]>([]);
 
   useEffect(() => {
@@ -27,7 +32,7 @@ export default function PnlChart() {
       mounted = false;
       clearInterval(interval);
     };
-  }, []);
+  }, [refreshKey]);
 
   if (snapshots.length < 2) {
     return (
