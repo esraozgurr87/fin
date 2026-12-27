@@ -1,141 +1,209 @@
-import { test, expect } from "@playwright/test";
+import { DEFAULT_TICKERS, dollars, expect, test, type Fill } from "./fixtures";
+
+const STARTING_CASH = 10_000;
 
 test.describe("Fresh start", () => {
-  test("shows default watchlist and $10k balance", async ({ page }) => {
-    await page.goto("/");
-    // Header shows default portfolio value and cash
-    await expect(page.getByText("$10,000.00").first()).toBeVisible();
-    // App title renders
-    await expect(page.getByRole("heading", { level: 1 })).toContainText(
-      "FinAlly"
-    );
+  test("shows the ten default tickers and $10,000", async ({ workstation }) => {
+    await workstation.open();
+    await workstation.expectWatchlist(DEFAULT_TICKERS);
+    await expect(workstation.cash).toHaveText("Cash $10,000.00");
+    await expect(workstation.totalValue).toHaveText("Portfolio $10,000.00");
+    await expect(workstation.panel("Positions")).toContainText("No positions");
   });
 
-  test("prices are streaming via SSE", async ({ page }) => {
-    await page.goto("/");
-    // Wait for connection status to show connected
-    await expect(page.getByText("connected")).toBeVisible({ timeout: 10_000 });
-    // At least one ticker should show a numeric price
-    await expect(page.locator("td.tabular-nums").first()).not.toHaveText("--", {
-      timeout: 10_000,
-    });
+  test("streams a price for every default ticker", async ({ workstation }) => {
+    await workstation.open();
+    await Promise.all(DEFAULT_TICKERS.map((ticker) => workstation.expectStreaming(ticker)));
   });
 });
 
-test.describe("Watchlist CRUD", () => {
-  test("add and remove a ticker", async ({ page }) => {
-    await page.goto("/");
+test.describe("Watchlist", () => {
+  test("removes a default ticker and adds it back", async ({ page, workstation }) => {
+    const others = DEFAULT_TICKERS.filter((ticker) => ticker !== "NFLX");
+    await workstation.open();
 
-    // Add a ticker
-    const input = page.getByPlaceholder("Add ticker");
-    await input.fill("SNAP");
-    await input.press("Enter");
-    await expect(page.getByText("SNAP")).toBeVisible({ timeout: 5_000 });
+    await workstation.removeTicker("NFLX");
+    await workstation.expectWatchlist(others);
+    await page.reload();
+    await workstation.expectWatchlist(others);
 
-    // Remove the ticker
-    const snapRow = page.locator("tr", { hasText: "SNAP" });
-    await snapRow.getByTitle("Remove").click();
-    await expect(page.getByText("SNAP")).not.toBeVisible({ timeout: 5_000 });
+    await workstation.addTicker("NFLX");
+    await workstation.expectWatchlist([...others, "NFLX"]);
+    await page.reload();
+    await workstation.expectWatchlist([...others, "NFLX"]);
+  });
+
+  test("adds a ticker outside the defaults, which gets a price", async ({
+    page,
+    workstation,
+  }) => {
+    await workstation.open();
+    await workstation.addTicker("PYPL");
+    await workstation.expectWatchlist([...DEFAULT_TICKERS, "PYPL"]);
+    await workstation.expectStreaming("PYPL");
+
+    await workstation.removeTicker("PYPL");
+    await workstation.expectWatchlist(DEFAULT_TICKERS);
+    await page.reload();
+    await workstation.expectWatchlist(DEFAULT_TICKERS);
   });
 });
 
 test.describe("Trading", () => {
-  test("buy shares: cash decreases and position appears", async ({ page }) => {
-    await page.goto("/");
-    // Wait for prices to be available
-    await expect(page.getByText("connected")).toBeVisible({ timeout: 10_000 });
+  test("buying takes cash and opens a position", async ({ workstation }) => {
+    await workstation.open();
+    const { price } = await workstation.trade("BUY", "AAPL", 5);
+    expect(price).toBeGreaterThan(0);
 
-    // Look for a trade input or bar - implementation-dependent
-    const tradePanel = page.locator("[class*=Trade]").or(page.getByText("Trade"));
-    if (await tradePanel.isVisible()) {
-      // Trade panel exists - implementation-specific assertions would go here
-      await expect(tradePanel).toBeVisible();
-    }
+    await expect(workstation.cash).toHaveText(`Cash ${dollars(STARTING_CASH - 5 * price)}`);
+    const cells = workstation.position("AAPL").getByRole("cell");
+    await expect(cells.nth(1)).toHaveText("5");
+    await expect(cells.nth(2)).toHaveText(`$${price.toFixed(2)}`);
   });
 
-  test("sell shares: cash increases and position updates", async ({ page }) => {
-    await page.goto("/");
-    await expect(page.getByText("connected")).toBeVisible({ timeout: 10_000 });
+  test("selling returns cash and shrinks, then closes, the position", async ({
+    workstation,
+  }) => {
+    await workstation.open();
+    const bought = await workstation.trade("BUY", "AAPL", 5);
+    let cash = STARTING_CASH - 5 * bought.price;
+    await expect(workstation.cash).toHaveText(`Cash ${dollars(cash)}`);
 
-    // Placeholder for when trade execution is implemented
-    const tradePanel = page.locator("[class*=Trade]").or(page.getByText("Trade"));
-    if (await tradePanel.isVisible()) {
-      await expect(tradePanel).toBeVisible();
-    }
+    const some = await workstation.trade("SELL", "AAPL", 2);
+    cash += 2 * some.price;
+    await expect(workstation.cash).toHaveText(`Cash ${dollars(cash)}`);
+    await expect(workstation.positionQuantity("AAPL")).toHaveText("3");
+
+    const rest = await workstation.trade("SELL", "AAPL", 3);
+    cash += 3 * rest.price;
+    await expect(workstation.cash).toHaveText(`Cash ${dollars(cash)}`);
+    await expect(workstation.position("AAPL")).toHaveCount(0);
+    await expect(workstation.panel("Positions")).toContainText("No positions");
   });
 });
 
 test.describe("Portfolio visualization", () => {
-  test("heatmap panel renders", async ({ page }) => {
-    await page.goto("/");
-    await expect(page.getByText("Portfolio Heatmap")).toBeVisible();
+  test("the heatmap is green for a profit and red for a loss", async ({
+    app,
+    request,
+    workstation,
+  }) => {
+    for (const ticker of ["AAPL", "JPM"]) {
+      const trade = { ticker, quantity: 5, side: "buy" };
+      expect((await request.post("/api/portfolio/trade", { data: trade })).ok()).toBe(true);
+    }
+    // Move the costs, since nothing can make the simulated prices go a given way. The
+    // distance is more than the simulator's largest jump, 5%.
+    await app.sql("UPDATE positions SET avg_cost = avg_cost * 0.8 WHERE ticker = 'AAPL'");
+    await app.sql("UPDATE positions SET avg_cost = avg_cost * 1.2 WHERE ticker = 'JPM'");
+    await workstation.open();
+
+    const tile = (ticker: string) =>
+      workstation
+        .panel("Portfolio Heatmap")
+        .locator("g")
+        .filter({ has: workstation.page.locator("> title", { hasText: `${ticker}: ` }) })
+        .last();
+    await expect(tile("AAPL").locator("title")).toHaveText(/P&L \+\d+\.\d%$/);
+    await expect(tile("AAPL").locator("rect")).toHaveCSS("fill", /^rgba\(63, 185, 80, /);
+    await expect(tile("JPM").locator("title")).toHaveText(/P&L -\d+\.\d%$/);
+    await expect(tile("JPM").locator("rect")).toHaveCSS("fill", /^rgba\(248, 81, 73, /);
   });
 
-  test("P&L panel renders", async ({ page }) => {
-    await page.goto("/");
-    await expect(page.getByText("P&L")).toBeVisible();
-  });
-});
-
-test.describe("AI Chat", () => {
-  test("send a message and get a response", async ({ page }) => {
-    await page.goto("/");
-
-    // Chat panel should be visible
-    await expect(page.getByText("AI Chat")).toBeVisible();
-
-    // Empty state message
-    await expect(
-      page.getByText("Ask about stocks, trade, or manage your watchlist.")
-    ).toBeVisible();
-
-    // Type and send a message
-    const chatInput = page.getByPlaceholder("Message...");
-    await chatInput.fill("What stocks should I buy?");
-    await page.getByRole("button", { name: "Send" }).click();
-
-    // User message should appear
-    await expect(
-      page.getByText("What stocks should I buy?")
-    ).toBeVisible();
-
-    // Wait for assistant response (mocked or real)
-    await expect(
-      page.locator(".bg-bg-secondary.text-text-primary").first()
-    ).toBeVisible({ timeout: 15_000 });
-  });
-
-  test("chat panel collapses and expands", async ({ page }) => {
-    await page.goto("/");
-
-    // Collapse
-    await page.getByLabel("Collapse chat").click();
-    await expect(page.getByText("AI Chat")).not.toBeVisible();
-
-    // Expand
-    await page.getByLabel("Expand chat").click();
-    await expect(page.getByText("AI Chat")).toBeVisible();
-  });
-});
-
-test.describe("SSE resilience", () => {
-  test("reconnects after disconnect", async ({ page }) => {
-    await page.goto("/");
-    // Wait for initial connection
-    await expect(page.getByText("connected")).toBeVisible({ timeout: 10_000 });
-
-    // Simulate disconnect by blocking the SSE endpoint
-    await page.route("**/api/stream/prices", (route) => route.abort());
-
-    // Should show reconnecting
-    await expect(page.getByText("reconnecting")).toBeVisible({
-      timeout: 10_000,
+  test("the P&L chart has a point for every snapshot", async ({ page, workstation }) => {
+    const panel = workstation.panel("P&L");
+    // The chart draws what the latest of these responses holds
+    let snapshots = 0;
+    page.on("response", async (res) => {
+      if (new URL(res.url()).pathname !== "/api/portfolio/history") return;
+      snapshots = (await res.json()).length;
     });
+    const expectPoints = async (atLeast: number) => {
+      await expect.poll(() => snapshots).toBeGreaterThanOrEqual(atLeast);
+      // One path command per point: a move, then a line or curve to each of the others
+      await expect
+        .poll(async () => {
+          const path = await panel.locator("path.recharts-line-curve").getAttribute("d");
+          return path?.match(/[MLC]/g)?.length === snapshots;
+        })
+        .toBe(true);
+    };
 
-    // Restore the route
-    await page.unroute("**/api/stream/prices");
-
-    // Should reconnect
-    await expect(page.getByText("connected")).toBeVisible({ timeout: 15_000 });
+    // One snapshot is taken at startup and one with each trade
+    await workstation.open();
+    await expect(panel).toContainText("Waiting for data...");
+    await workstation.trade("BUY", "AAPL", 1);
+    await expectPoints(2);
+    await workstation.trade("BUY", "NVDA", 1);
+    await expectPoints(3);
   });
 });
+
+test.describe("AI chat", () => {
+  test("a trade is executed and shown inline", async ({ workstation }) => {
+    await workstation.open();
+    const response = await workstation.say("buy 3 MSFT");
+    const [trade]: Fill[] = response.trades;
+
+    await expect(workstation.chat.getByText("buy 3 MSFT", { exact: true })).toBeVisible();
+    await expect(
+      workstation.chat.getByText("Buying 3 shares of MSFT for you.", { exact: true })
+    ).toBeVisible();
+    await expect(workstation.chat.getByText("Bought 3 MSFT", { exact: true })).toBeVisible();
+
+    await expect(workstation.positionQuantity("MSFT")).toHaveText("3");
+    await expect(workstation.cash).toHaveText(
+      `Cash ${dollars(STARTING_CASH - 3 * trade.price)}`
+    );
+  });
+
+  test("the panel collapses and expands", async ({ page, workstation }) => {
+    await workstation.open();
+    const title = page.getByRole("heading", { name: "AI Chat", exact: true });
+    await expect(title).toBeVisible();
+    await page.getByRole("button", { name: "Collapse chat", exact: true }).click();
+    await expect(title).toBeHidden();
+    await page.getByRole("button", { name: "Expand chat", exact: true }).click();
+    await expect(title).toBeVisible();
+  });
+});
+
+test("the price stream reconnects after the server goes away", async ({
+  app,
+  workstation,
+}) => {
+  await workstation.open();
+  await workstation.expectStreaming("AAPL");
+
+  await app.stop();
+  await expect(workstation.connection).toHaveText("reconnecting");
+
+  // No reload: the page has to recover by itself
+  await app.resume();
+  await expect(workstation.connection).toHaveText("connected");
+  await workstation.expectStreaming("AAPL");
+});
+
+for (const [name, method] of [
+  ["a container restart", "restart"],
+  ["a new container on the same volume", "replace"],
+] as const) {
+  test(`data survives ${name}`, async ({ app, page, workstation }) => {
+    await workstation.open();
+    await workstation.removeTicker("NFLX");
+    await workstation.addTicker("PYPL");
+    const { price } = await workstation.trade("BUY", "AAPL", 5);
+    await workstation.say("hello");
+    const watchlist = [...DEFAULT_TICKERS.filter((ticker) => ticker !== "NFLX"), "PYPL"];
+
+    await app[method]();
+    await page.reload();
+
+    await expect(workstation.connection).toHaveText("connected");
+    await workstation.expectWatchlist(watchlist);
+    await expect(workstation.cash).toHaveText(`Cash ${dollars(STARTING_CASH - 5 * price)}`);
+    await expect(workstation.positionQuantity("AAPL")).toHaveText("5");
+    await expect(workstation.chat.getByText("hello", { exact: true })).toBeVisible();
+    await workstation.expectStreaming("PYPL");
+  });
+}

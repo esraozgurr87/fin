@@ -1,0 +1,26 @@
+# Run this through run.sh, which gives every run its own project name and cleans up.
+services:
+  # The production image, unmodified, including its own HEALTHCHECK. Tests do not use
+  # this container: each one starts a copy of it with an empty database (docker.ts).
+  app:
+    build:
+      context: ..
+    environment:
+      - LLM_MOCK=true
+      - MASSIVE_API_KEY=
+
+  playwright:
+    build:
+      context: .
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      - CI
+      - E2E_PROJECT=${COMPOSE_PROJECT_NAME}
+    init: true
+    ipc: host # Chromium runs out of shared memory with Docker's default
+    volumes:
+      # Lets the tests start, restart and remove app containers
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./test-results:/work/test-results
