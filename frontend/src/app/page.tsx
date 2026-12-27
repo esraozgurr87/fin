@@ -74,9 +74,9 @@ export default function Home() {
         {/* Main content area. It sizes to its own width, not the viewport, so
             that collapsing the chat sidebar on a tablet frees up columns. */}
         <div className="@container min-w-0 flex-1 overflow-y-auto">
-          <div className="grid gap-1 p-1 @xl:grid-cols-[17rem_minmax(0,1fr)] @4xl:h-full @4xl:grid-cols-[17rem_minmax(0,1fr)_18rem] @4xl:grid-rows-[minmax(0,1fr)_auto]">
+          <div className="grid gap-1 p-1 @xl:h-full @xl:grid-cols-[17rem_minmax(0,1fr)] @xl:grid-rows-[minmax(20rem,1fr)_13rem_auto] @4xl:grid-cols-[17rem_minmax(0,1fr)_20rem] @4xl:grid-rows-[minmax(0,1fr)_auto]">
             {/* Watchlist */}
-            <Panel title="Watchlist" className="flex h-80 min-h-0 flex-col @4xl:h-auto">
+            <Panel title="Watchlist" className="flex h-80 min-h-0 flex-col @xl:h-auto">
               <Watchlist
                 prices={prices}
                 priceHistory={priceHistory}
@@ -87,7 +87,7 @@ export default function Home() {
             </Panel>
 
             {/* Main chart */}
-            <Panel title="Chart" className="flex h-80 min-h-0 min-w-0 flex-col @4xl:h-auto">
+            <Panel title="Chart" className="flex h-80 min-h-0 min-w-0 flex-col @xl:h-auto">
               <MainChart
                 ticker={selectedTicker}
                 priceHistory={priceHistory}
@@ -95,7 +95,7 @@ export default function Home() {
             </Panel>
 
             {/* Portfolio views: a row on tablets, a column on wide screens */}
-            <div className="grid min-h-0 auto-rows-[13rem] gap-1 @xl:col-span-2 @xl:grid-cols-3 @4xl:col-span-1 @4xl:auto-rows-[minmax(0,1fr)] @4xl:grid-cols-1">
+            <div className="grid min-h-0 auto-rows-[13rem] gap-1 @xl:col-span-2 @xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_20rem] @4xl:col-span-1 @4xl:auto-rows-[minmax(0,1fr)] @4xl:grid-cols-1">
               <Panel title="Portfolio Heatmap" className="flex min-w-0 flex-col">
                 <PortfolioHeatmap positions={portfolio.positions} prices={prices} />
               </Panel>
@@ -108,7 +108,7 @@ export default function Home() {
             </div>
 
             {/* Trade bar */}
-            <Panel title="Trade" className="@xl:col-span-2 @4xl:col-span-3">
+            <Panel title="Trade" className="flex flex-col @xl:col-span-2 @4xl:col-span-3">
               <TradeBar onTradeExecuted={refreshPortfolio} />
             </Panel>
           </div>
