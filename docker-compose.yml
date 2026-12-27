@@ -1,11 +1,15 @@
+# Optional alternative to scripts/start_*. Needs a .env file (copy .env.example).
+# Uses the same image and volume as the scripts, so the data is shared.
 services:
   finally:
     build: .
+    image: ${FINALLY_IMAGE:-finally}
     ports:
-      - "8000:8000"
+      - "${FINALLY_PORT:-8000}:8000"
     volumes:
       - finally-data:/app/db
     env_file: .env
 
 volumes:
   finally-data:
+    name: ${FINALLY_VOLUME:-finally-data}
