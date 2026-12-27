@@ -15,17 +15,18 @@ uppercased on input. Timestamps are ISO 8601 in UTC. Errors are
 | GET `/api/health` | | `{"status": "ok"}` | |
 | GET `/api/stream/prices` | | SSE stream, see below | |
 | GET `/api/watchlist` | | `WatchlistItem[]`, oldest first | |
-| POST `/api/watchlist` | `{ticker}` | `WatchlistItem` | 400 empty ticker, 409 already present |
+| POST `/api/watchlist` | `{ticker}` | `WatchlistItem` | 400 invalid ticker, 409 already present |
 | DELETE `/api/watchlist/{ticker}` | | `{"ok": true}` | 404 not in watchlist |
 | GET `/api/portfolio` | | `Portfolio` | |
-| POST `/api/portfolio/trade` | `{ticker, quantity, side}` | `Trade` | 400 bad side or quantity, no price, not enough cash or shares |
+| POST `/api/portfolio/trade` | `{ticker, quantity, side}` | `Trade` | 400 bad side, quantity not positive and finite, no price, not enough cash or shares |
 | GET `/api/portfolio/history` | | `{total_value, recorded_at}[]`, oldest first | |
 | POST `/api/chat` | `{message}` | `ChatReply` | |
 
 ```ts
 WatchlistItem = { ticker: string, price: number | null, previous_price: number | null,
                   change_percent: number | null }   // null until a price is known
-Portfolio     = { cash_balance: number, total_value: number, positions: Position[] }
+Portfolio     = { cash_balance: number, total_value: number, unrealized_pnl: number,
+                  positions: Position[] }
 Position      = { ticker: string, quantity: number, avg_cost: number,
                   current_price: number, unrealized_pnl: number, pnl_percent: number }
 Trade         = { id: string, ticker: string, side: "buy" | "sell", quantity: number,
@@ -36,23 +37,21 @@ ChatReply     = { message: string,
 ```
 
 `GET /api/stream/prices` sends one `price` event per ticker about every 500 ms, each
-with one JSON object. Listen with `addEventListener("price", ...)`, not `onmessage`.
+with one JSON object, for every ticker that is watched or held. Listen with `addEventListener("price", ...)`, not `onmessage`.
 
 ```
 event: price
-data: {"ticker":"AAPL","price":189.98,"previous_price":189.97,"timestamp":"...","direction":"up"}
+data: {"ticker":"AAPL","price":189.98,"previous_price":189.97,"timestamp":"...","direction":"up","change_percent":-0.01}
 ```
 
-`direction` is `up`, `down` or `flat`.
+`direction` is `up`, `down` or `flat` against `previous_price`, the last tick.
+`change_percent`, here and in `WatchlistItem`, is the daily change: against the session
+open (simulator) or the previous close (Massive).
 
 ## Agreed changes, not yet implemented here
 
-Move each item into the contract above when it lands.
+Move this into the contract above when it lands.
 
-- fin-52v.2: `change_percent` becomes the daily change (today it compares the last two
-  ticks) and is added to SSE events; an invalid ticker gives 400.
-- fin-52v.3: `Portfolio` gains a total `unrealized_pnl`; a NaN or infinite quantity
-  gives a 4xx.
 - fin-52v.4: each chat trade and watchlist change gains `status` (`executed` or
   `failed`) and `error`, and executed trades gain `price`; new
   `GET /api/chat/history`. Today, actions that failed are still listed, and the
