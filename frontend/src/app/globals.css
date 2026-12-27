@@ -32,7 +32,7 @@ body {
   transition: background-color 0s;
 }
 
+/* No background here, so a selected row fades back to its highlight */
 .flash-fade {
-  background-color: transparent;
   transition: background-color 500ms ease-out;
 }

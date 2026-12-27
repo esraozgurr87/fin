@@ -1,11 +1,37 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { createChart, type IChartApi, type ISeriesApi, ColorType, LineSeries } from "lightweight-charts";
+import {
+  createChart,
+  type IChartApi,
+  type ISeriesApi,
+  type UTCTimestamp,
+  ColorType,
+  LineSeries,
+} from "lightweight-charts";
 
 interface MainChartProps {
   ticker: string | null;
   priceHistory: Record<string, { price: number; time: string }[]>;
+}
+
+/**
+ * Convert ticks to chart points. Ticks arrive about every 500ms but the chart
+ * needs strictly ascending times in whole seconds, so the last price in each
+ * second wins and ticks that go back in time are dropped.
+ */
+export function toChartData(history: { price: number; time: string }[]) {
+  const data: { time: UTCTimestamp; value: number }[] = [];
+  for (const { price, time } of history) {
+    const seconds = Math.floor(new Date(time).getTime() / 1000) as UTCTimestamp;
+    const last = data[data.length - 1];
+    if (last && seconds === last.time) {
+      last.value = price;
+    } else if (!last || seconds > last.time) {
+      data.push({ time: seconds, value: price });
+    }
+  }
+  return data;
 }
 
 export default function MainChart({ ticker, priceHistory }: MainChartProps) {
@@ -71,25 +97,22 @@ export default function MainChart({ ticker, priceHistory }: MainChartProps) {
     };
   }, []);
 
+  const history = ticker ? priceHistory[ticker] : undefined;
+
   // Update data when ticker or history changes
   useEffect(() => {
     if (!seriesRef.current || !ticker) return;
 
-    const history = priceHistory[ticker] ?? [];
-    const data = history.map((p) => ({
-      time: Math.floor(new Date(p.time).getTime() / 1000) as import("lightweight-charts").UTCTimestamp,
-      value: p.price,
-    }));
-
+    const data = toChartData(history ?? []);
     seriesRef.current.setData(data);
 
     if (data.length > 0) {
       chartRef.current?.timeScale().fitContent();
     }
-  }, [ticker, priceHistory]);
+  }, [ticker, history]);
 
   return (
-    <div className="relative flex h-full flex-col">
+    <div className="relative flex min-h-0 flex-1 flex-col">
       {ticker && (
         <div className="mb-1 text-sm font-semibold text-accent-yellow">{ticker}</div>
       )}

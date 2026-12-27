@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useCallback, useMemo } from "react";
+import { useEffect, useState } from "react";
 import type { ConnectionStatus } from "@/components/Header";
 
 export interface PriceUpdate {
@@ -9,31 +9,27 @@ export interface PriceUpdate {
   previous_price: number;
   timestamp: string;
   direction: "up" | "down" | "flat";
+  /** Daily change in percent. Absent when the backend does not provide it. */
+  change_percent?: number | null;
 }
 
 export type PriceMap = Record<string, PriceUpdate>;
 export type PriceHistory = Record<string, { price: number; time: string }[]>;
 
 const MAX_HISTORY = 500;
+const RETRY_BASE_MS = 1_000;
+const RETRY_MAX_MS = 30_000;
 
 export function useMarketData() {
   const [prices, setPrices] = useState<PriceMap>({});
-  const [status, setStatus] = useState<ConnectionStatus>("disconnected");
-  const historyRef = useRef<PriceHistory>({});
-  const [historyVersion, setHistoryVersion] = useState(0);
-  const esRef = useRef<EventSource | null>(null);
+  const [priceHistory, setPriceHistory] = useState<PriceHistory>({});
+  // An EventSource starts out CONNECTING, which is shown as "reconnecting"
+  const [status, setStatus] = useState<ConnectionStatus>("reconnecting");
 
-  const connect = useCallback(() => {
-    if (esRef.current) {
-      esRef.current.close();
-    }
-
-    const es = new EventSource("/api/stream/prices");
-    esRef.current = es;
-
-    es.onopen = () => {
-      setStatus("connected");
-    };
+  useEffect(() => {
+    let es: EventSource;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let failedAttempts = 0;
 
     const onPrice = (event: MessageEvent) => {
       const data = JSON.parse(event.data) as PriceUpdate | PriceUpdate[];
@@ -47,40 +43,55 @@ export function useMarketData() {
         return next;
       });
 
-      // Accumulate history
-      const h = historyRef.current;
-      for (const u of updates) {
-        if (!h[u.ticker]) h[u.ticker] = [];
-        h[u.ticker].push({ price: u.price, time: u.timestamp });
-        if (h[u.ticker].length > MAX_HISTORY) {
-          h[u.ticker] = h[u.ticker].slice(-MAX_HISTORY);
+      // Accumulate history. New arrays are created so that consumers re-render.
+      setPriceHistory((prev) => {
+        const next = { ...prev };
+        for (const u of updates) {
+          next[u.ticker] = [
+            ...(next[u.ticker] ?? []),
+            { price: u.price, time: u.timestamp },
+          ].slice(-MAX_HISTORY);
         }
-      }
-      setHistoryVersion((v) => v + 1);
+        return next;
+      });
     };
 
-    es.addEventListener("price", onPrice as EventListener);
+    const connect = () => {
+      const source = new EventSource("/api/stream/prices");
+      es = source;
 
-    es.onerror = () => {
-      setStatus("reconnecting");
+      source.onopen = () => {
+        failedAttempts = 0;
+        setStatus("connected");
+      };
+
+      source.addEventListener("price", onPrice as EventListener);
+
+      source.onerror = () => {
+        if (source.readyState !== EventSource.CLOSED) {
+          // The browser is already retrying by itself
+          setStatus("reconnecting");
+          return;
+        }
+
+        // The browser has given up, so retry with exponential backoff
+        setStatus("disconnected");
+        const delay = Math.min(RETRY_BASE_MS * 2 ** failedAttempts, RETRY_MAX_MS);
+        failedAttempts += 1;
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => {
+          setStatus("reconnecting");
+          connect();
+        }, delay);
+      };
+    };
+
+    connect();
+    return () => {
+      clearTimeout(retryTimer);
+      es.close();
     };
   }, []);
 
-  useEffect(() => {
-    connect();
-    return () => {
-      esRef.current?.close();
-    };
-  }, [connect]);
-
-  // Snapshot ref into a render-safe value keyed on historyVersion
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const priceHistory = useMemo(() => historyRef.current, [historyVersion]);
-
-  return {
-    prices,
-    connectionStatus: status,
-    priceHistory,
-    historyVersion,
-  };
+  return { prices, connectionStatus: status, priceHistory };
 }

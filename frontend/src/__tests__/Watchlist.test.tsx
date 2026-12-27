@@ -1,5 +1,5 @@
 import { render, screen, fireEvent, within, waitFor } from "@testing-library/react";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import Watchlist from "@/components/Watchlist";
 
 // Mock recharts to avoid canvas rendering issues
@@ -7,6 +7,7 @@ vi.mock("recharts", () => ({
   ResponsiveContainer: ({ children }: { children: React.ReactNode }) => children,
   LineChart: ({ children }: { children: React.ReactNode }) => <svg>{children}</svg>,
   Line: () => null,
+  YAxis: () => null,
 }));
 
 // Mock api
@@ -130,5 +131,157 @@ describe("Watchlist", () => {
     expect(within(thead).getByText("Ticker")).toBeInTheDocument();
     expect(within(thead).getByText("Price")).toBeInTheDocument();
     expect(within(thead).getByText("Chg%")).toBeInTheDocument();
+  });
+
+  describe("daily change", () => {
+    async function renderRow(
+      item: { ticker: string; price?: number; change_percent?: number },
+      prices: React.ComponentProps<typeof Watchlist>["prices"]
+    ) {
+      vi.mocked(api.getWatchlist).mockResolvedValue([item]);
+      render(
+        <Watchlist
+          prices={prices}
+          priceHistory={{}}
+          selectedTicker={null}
+          onSelectTicker={vi.fn()}
+        />
+      );
+      return (await screen.findByText("AAPL")).closest("tr")!;
+    }
+
+    it("shows change_percent from the stream, not the tick change", async () => {
+      const row = await renderRow(
+        { ticker: "AAPL", change_percent: 9 },
+        { AAPL: { ...basePrices.AAPL, change_percent: -1.5 } }
+      );
+      // The tick itself is an uptick of 0.84%
+      expect(within(row).getByText("-1.50%")).toHaveClass("text-red");
+    });
+
+    it("shows the watchlist response until the first tick", async () => {
+      const row = await renderRow(
+        { ticker: "AAPL", price: 151, change_percent: 2.345 },
+        {}
+      );
+      expect(within(row).getByText("151.00")).toBeInTheDocument();
+      expect(within(row).getByText("+2.35%")).toHaveClass("text-green");
+    });
+
+    it.each([undefined, null])("shows -- when it is %s", async (change_percent) => {
+      const row = await renderRow(
+        { ticker: "AAPL" },
+        { AAPL: { ...basePrices.AAPL, change_percent } }
+      );
+      expect(within(row).getByText("150.25")).toBeInTheDocument();
+      expect(within(row).getByText("--")).toBeInTheDocument();
+    });
+  });
+
+  describe("price flash", () => {
+    const noop = () => {};
+    const watchlist = (price: number) => (
+      <Watchlist
+        prices={{ AAPL: { ...basePrices.AAPL, price } }}
+        priceHistory={{}}
+        selectedTicker={null}
+        onSelectTicker={noop}
+      />
+    );
+
+    async function renderAt(price: number) {
+      vi.mocked(api.getWatchlist).mockResolvedValue([{ ticker: "AAPL" }]);
+      const { rerender } = render(watchlist(price));
+      const row = (await screen.findByText("AAPL")).closest("tr")!;
+      vi.useFakeTimers();
+      return { row, setPrice: (p: number) => rerender(watchlist(p)) };
+    }
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("flashes on consecutive upticks", async () => {
+      const { row, setPrice } = await renderAt(100);
+      expect(row).not.toHaveClass("flash-up");
+
+      for (const price of [101, 102, 103]) {
+        setPrice(price);
+        expect(row).toHaveClass("flash-up");
+        expect(row).not.toHaveClass("flash-fade");
+
+        vi.advanceTimersByTime(50);
+        expect(row).not.toHaveClass("flash-up");
+        expect(row).toHaveClass("flash-fade");
+      }
+    });
+
+    it("flashes red on a downtick", async () => {
+      const { row, setPrice } = await renderAt(100);
+      setPrice(99);
+      expect(row).toHaveClass("flash-down");
+      expect(row).not.toHaveClass("flash-up");
+    });
+
+    it("does not flash when the price is repeated, and still fades", async () => {
+      const { row, setPrice } = await renderAt(100);
+      setPrice(100);
+      expect(row).not.toHaveClass("flash-up");
+
+      setPrice(101);
+      vi.advanceTimersByTime(20);
+      setPrice(101);
+      vi.advanceTimersByTime(30);
+      expect(row).not.toHaveClass("flash-up");
+      expect(row).toHaveClass("flash-fade");
+    });
+  });
+
+  it("selects the first ticker only when none is selected", async () => {
+    vi.mocked(api.getWatchlist).mockResolvedValue([
+      { ticker: "AAPL" },
+      { ticker: "MSFT" },
+    ]);
+    const onSelect = vi.fn();
+    const watchlist = (selectedTicker: string | null) => (
+      <Watchlist
+        prices={{}}
+        priceHistory={{}}
+        selectedTicker={selectedTicker}
+        onSelectTicker={onSelect}
+      />
+    );
+
+    const { unmount } = render(watchlist(null));
+    await screen.findByText("AAPL");
+    expect(onSelect.mock.calls).toEqual([["AAPL"]]);
+    unmount();
+
+    onSelect.mockClear();
+    render(watchlist("MSFT"));
+    await screen.findByText("AAPL");
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("refetches when refreshKey changes", async () => {
+    vi.mocked(api.getWatchlist)
+      .mockResolvedValueOnce([{ ticker: "AAPL" }])
+      .mockResolvedValueOnce([{ ticker: "PYPL" }]);
+    const watchlist = (refreshKey: number) => (
+      <Watchlist
+        prices={{}}
+        priceHistory={{}}
+        selectedTicker="AAPL"
+        onSelectTicker={vi.fn()}
+        refreshKey={refreshKey}
+      />
+    );
+
+    const { rerender } = render(watchlist(0));
+    expect(await screen.findByText("AAPL")).toBeInTheDocument();
+
+    rerender(watchlist(1));
+    expect(await screen.findByText("PYPL")).toBeInTheDocument();
+    expect(screen.queryByText("AAPL")).not.toBeInTheDocument();
   });
 });

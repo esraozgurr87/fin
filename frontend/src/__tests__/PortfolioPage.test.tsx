@@ -1,5 +1,6 @@
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { MockEventSource } from "./mockEventSource";
 
 // Mock recharts
 vi.mock("recharts", () => ({
@@ -14,25 +15,16 @@ vi.mock("recharts", () => ({
 // Mock lightweight-charts
 vi.mock("lightweight-charts", () => ({
   createChart: () => ({
-    addLineSeries: () => ({ setData: vi.fn(), update: vi.fn() }),
+    addSeries: () => ({ setData: vi.fn(), update: vi.fn() }),
     timeScale: () => ({ fitContent: vi.fn() }),
     applyOptions: vi.fn(),
     remove: vi.fn(),
   }),
   ColorType: { Solid: 0 },
-  LineType: { Simple: 0 },
+  LineSeries: "Line",
 }));
 
 // Mock EventSource for useMarketData
-class MockEventSource {
-  onopen: (() => void) | null = null;
-  onmessage: ((e: MessageEvent) => void) | null = null;
-  onerror: (() => void) | null = null;
-  close = vi.fn();
-  constructor() {
-    setTimeout(() => this.onopen?.(), 0);
-  }
-}
 vi.stubGlobal("EventSource", MockEventSource);
 
 // Mock api module
@@ -55,6 +47,7 @@ import Home from "@/app/page";
 describe("Portfolio Page Integration", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    MockEventSource.instances = [];
     vi.mocked(api.getWatchlist).mockResolvedValue([]);
     vi.mocked(api.getPortfolioHistory).mockResolvedValue([]);
   });
@@ -172,5 +165,76 @@ describe("Portfolio Page Integration", () => {
     // Should show $0.00 (initial state) without crashing
     const zeros = screen.getAllByText("$0.00");
     expect(zeros.length).toBe(2); // Portfolio and Cash both show $0.00
+  });
+
+  it("updates the header total from streamed prices without polling", async () => {
+    vi.mocked(api.getPortfolio).mockResolvedValue({
+      cash_balance: 8000.0,
+      total_value: 10000.0,
+      positions: [
+        {
+          ticker: "AAPL",
+          quantity: 10,
+          avg_cost: 200.0,
+          current_price: 200.0,
+          unrealized_pnl: 0,
+          pnl_percent: 0,
+        },
+      ],
+    });
+
+    render(<Home />);
+    expect(await screen.findByText("$10,000.00")).toBeInTheDocument();
+
+    act(() => {
+      MockEventSource.latest().open();
+      MockEventSource.latest().emitPrice({ ticker: "AAPL", price: 210.5 });
+      // Not held, so it must not affect the total
+      MockEventSource.latest().emitPrice({ ticker: "TSLA", price: 999 });
+    });
+
+    expect(screen.getByText("$10,105.00")).toBeInTheDocument();
+    expect(screen.getByText("$8,000.00")).toBeInTheDocument();
+    expect(api.getPortfolio).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the first watchlist ticker in the chart by default", async () => {
+    vi.mocked(api.getPortfolio).mockRejectedValue(new Error("Network error"));
+    vi.mocked(api.getWatchlist).mockResolvedValue([
+      { ticker: "MSFT" },
+      { ticker: "AAPL" },
+    ]);
+
+    render(<Home />);
+
+    // Once in the watchlist and once as the chart heading
+    await waitFor(() => expect(screen.getAllByText("MSFT")).toHaveLength(2));
+    expect(screen.getAllByText("AAPL")).toHaveLength(1);
+    expect(
+      screen.queryByText("Select a ticker from the watchlist")
+    ).not.toBeInTheDocument();
+  });
+
+  it("refetches the watchlist and portfolio after the AI changes them", async () => {
+    vi.mocked(api.getPortfolio).mockRejectedValue(new Error("Network error"));
+    vi.mocked(api.getWatchlist)
+      .mockResolvedValueOnce([{ ticker: "AAPL" }])
+      .mockResolvedValueOnce([{ ticker: "AAPL" }, { ticker: "PYPL" }]);
+    vi.mocked(api.chat).mockResolvedValue({
+      message: "Done.",
+      watchlist_changes: [{ ticker: "PYPL", action: "add" }],
+    });
+
+    render(<Home />);
+    await waitFor(() => expect(screen.getAllByText("AAPL")).toHaveLength(2));
+    expect(screen.queryByText("PYPL")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText("Message..."), {
+      target: { value: "watch PYPL" },
+    });
+    fireEvent.click(screen.getByText("Send"));
+
+    expect(await screen.findByText("PYPL")).toBeInTheDocument();
+    expect(api.getPortfolio).toHaveBeenCalledTimes(2);
   });
 });

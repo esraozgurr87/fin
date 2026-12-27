@@ -10,7 +10,7 @@ import PortfolioHeatmap from "@/components/PortfolioHeatmap";
 import PnlChart from "@/components/PnlChart";
 import PositionsTable from "@/components/PositionsTable";
 import TradeBar from "@/components/TradeBar";
-import { useMarketData } from "@/hooks/useMarketData";
+import { useMarketData, type PriceMap } from "@/hooks/useMarketData";
 import { api, type PortfolioResponse } from "@/lib/api";
 
 function usePortfolio() {
@@ -39,64 +39,83 @@ function usePortfolio() {
   return { portfolio, refresh };
 }
 
+/**
+ * Cash plus positions at streamed prices. The server total already contains
+ * both, so only the price moves since that response are added.
+ */
+function liveTotalValue(portfolio: PortfolioResponse, prices: PriceMap) {
+  return portfolio.positions.reduce((total, { ticker, quantity, current_price }) => {
+    const livePrice = prices[ticker]?.price ?? current_price;
+    return total + (livePrice - current_price) * quantity;
+  }, portfolio.total_value);
+}
+
 export default function Home() {
   const { prices, connectionStatus, priceHistory } = useMarketData();
   const [selectedTicker, setSelectedTicker] = useState<string | null>(null);
+  const [watchlistKey, setWatchlistKey] = useState(0);
   const { portfolio, refresh: refreshPortfolio } = usePortfolio();
+
+  // The AI can change both the portfolio and the watchlist
+  const refreshAfterChat = useCallback(() => {
+    refreshPortfolio();
+    setWatchlistKey((k) => k + 1);
+  }, [refreshPortfolio]);
 
   return (
     <div className="flex h-screen flex-col overflow-hidden">
       <Header
-        totalValue={portfolio.total_value}
+        totalValue={liveTotalValue(portfolio, prices)}
         cashBalance={portfolio.cash_balance}
         connectionStatus={connectionStatus}
       />
 
       <div className="flex min-h-0 flex-1">
-        {/* Main content area */}
-        <div className="flex min-w-0 flex-1 flex-col gap-1 p-1">
-          {/* Top row: watchlist + chart + portfolio */}
-          <div className="flex min-h-0 flex-1 gap-1">
+        {/* Main content area. It sizes to its own width, not the viewport, so
+            that collapsing the chat sidebar on a tablet frees up columns. */}
+        <div className="@container min-w-0 flex-1 overflow-y-auto">
+          <div className="grid gap-1 p-1 @xl:grid-cols-[17rem_minmax(0,1fr)] @4xl:h-full @4xl:grid-cols-[17rem_minmax(0,1fr)_18rem] @4xl:grid-rows-[minmax(0,1fr)_auto]">
             {/* Watchlist */}
-            <Panel title="Watchlist" className="w-64 shrink-0 overflow-auto">
+            <Panel title="Watchlist" className="flex h-80 min-h-0 flex-col @4xl:h-auto">
               <Watchlist
                 prices={prices}
                 priceHistory={priceHistory}
                 selectedTicker={selectedTicker}
                 onSelectTicker={setSelectedTicker}
+                refreshKey={watchlistKey}
               />
             </Panel>
 
             {/* Main chart */}
-            <Panel title="Chart" className="min-w-0 flex-1">
+            <Panel title="Chart" className="flex h-80 min-h-0 min-w-0 flex-col @4xl:h-auto">
               <MainChart
                 ticker={selectedTicker}
                 priceHistory={priceHistory}
               />
             </Panel>
 
-            {/* Right column: portfolio views */}
-            <div className="flex w-72 shrink-0 flex-col gap-1">
-              <Panel title="Portfolio Heatmap" className="flex-1">
+            {/* Portfolio views: a row on tablets, a column on wide screens */}
+            <div className="grid min-h-0 auto-rows-[13rem] gap-1 @xl:col-span-2 @xl:grid-cols-3 @4xl:col-span-1 @4xl:auto-rows-[minmax(0,1fr)] @4xl:grid-cols-1">
+              <Panel title="Portfolio Heatmap" className="flex min-w-0 flex-col">
                 <PortfolioHeatmap positions={portfolio.positions} prices={prices} />
               </Panel>
-              <Panel title="P&L" className="flex-1">
+              <Panel title="P&L" className="flex min-w-0 flex-col">
                 <PnlChart />
               </Panel>
-              <Panel title="Positions" className="flex-1 overflow-auto">
+              <Panel title="Positions" className="min-w-0 overflow-auto">
                 <PositionsTable positions={portfolio.positions} prices={prices} />
               </Panel>
             </div>
-          </div>
 
-          {/* Trade bar */}
-          <Panel title="Trade" className="h-14 shrink-0">
-            <TradeBar onTradeExecuted={refreshPortfolio} />
-          </Panel>
+            {/* Trade bar */}
+            <Panel title="Trade" className="@xl:col-span-2 @4xl:col-span-3">
+              <TradeBar onTradeExecuted={refreshPortfolio} />
+            </Panel>
+          </div>
         </div>
 
         {/* Chat sidebar */}
-        <ChatPanel onDataRefresh={refreshPortfolio} />
+        <ChatPanel onDataRefresh={refreshAfterChat} />
       </div>
     </div>
   );

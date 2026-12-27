@@ -1,5 +1,6 @@
 "use client";
 
+import { memo } from "react";
 import { LineChart, Line, YAxis } from "recharts";
 
 interface SparklineProps {
@@ -9,7 +10,7 @@ interface SparklineProps {
   color?: string;
 }
 
-export default function Sparkline({
+function Sparkline({
   data,
   width = 80,
   height = 24,
@@ -35,3 +36,6 @@ export default function Sparkline({
     </LineChart>
   );
 }
+
+// Every tick re-renders the watchlist, so skip rows whose data has not changed
+export default memo(Sparkline);

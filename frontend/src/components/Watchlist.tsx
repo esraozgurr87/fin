@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import type { PriceUpdate } from "@/hooks/useMarketData";
-import { api } from "@/lib/api";
+import { api, type WatchlistItem } from "@/lib/api";
 import Sparkline from "./Sparkline";
 
 interface WatchlistProps {
@@ -10,6 +10,8 @@ interface WatchlistProps {
   priceHistory: Record<string, { price: number }[]>;
   selectedTicker: string | null;
   onSelectTicker: (ticker: string) => void;
+  /** Change this value to refetch the watchlist from the server. */
+  refreshKey?: number;
 }
 
 export default function Watchlist({
@@ -17,35 +19,46 @@ export default function Watchlist({
   priceHistory,
   selectedTicker,
   onSelectTicker,
+  refreshKey = 0,
 }: WatchlistProps) {
-  const [tickers, setTickers] = useState<string[]>([]);
+  const [items, setItems] = useState<WatchlistItem[]>([]);
   const [newTicker, setNewTicker] = useState("");
 
   useEffect(() => {
-    api.getWatchlist().then((items) => {
-      setTickers(items.map((i) => i.ticker));
+    let stale = false;
+    api.getWatchlist().then((data) => {
+      if (!stale) setItems(data);
     }).catch(() => {});
-  }, []);
+    return () => {
+      stale = true;
+    };
+  }, [refreshKey]);
+
+  // Select the first ticker by default
+  const firstTicker = items[0]?.ticker;
+  useEffect(() => {
+    if (selectedTicker === null && firstTicker) onSelectTicker(firstTicker);
+  }, [selectedTicker, firstTicker, onSelectTicker]);
 
   const addTicker = useCallback(() => {
     const t = newTicker.trim().toUpperCase();
-    if (!t || tickers.includes(t)) return;
-    setTickers((prev) => [...prev, t]);
+    if (!t || items.some((i) => i.ticker === t)) return;
+    setItems((prev) => [...prev, { ticker: t }]);
     setNewTicker("");
     api.addTicker(t).catch(() => {
-      setTickers((prev) => prev.filter((x) => x !== t));
+      setItems((prev) => prev.filter((i) => i.ticker !== t));
     });
-  }, [newTicker, tickers]);
+  }, [newTicker, items]);
 
   const removeTicker = useCallback((ticker: string) => {
-    setTickers((prev) => prev.filter((t) => t !== ticker));
+    setItems((prev) => prev.filter((i) => i.ticker !== ticker));
     api.removeTicker(ticker).catch(() => {
-      setTickers((prev) => [...prev, ticker]);
+      setItems((prev) => [...prev, { ticker }]);
     });
   }, []);
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex min-h-0 flex-1 flex-col">
       {/* Add ticker input */}
       <div className="mb-2 flex gap-1">
         <input
@@ -77,11 +90,11 @@ export default function Watchlist({
             </tr>
           </thead>
           <tbody>
-            {tickers.map((ticker) => (
+            {items.map(({ ticker, ...quote }) => (
               <WatchlistRow
                 key={ticker}
                 ticker={ticker}
-                priceData={prices[ticker]}
+                quote={prices[ticker] ?? quote}
                 history={priceHistory[ticker] ?? []}
                 selected={ticker === selectedTicker}
                 onSelect={() => onSelectTicker(ticker)}
@@ -97,7 +110,8 @@ export default function Watchlist({
 
 interface WatchlistRowProps {
   ticker: string;
-  priceData?: PriceUpdate;
+  /** Streamed price, or the watchlist response until the first tick. */
+  quote: Partial<Pick<PriceUpdate, "price" | "change_percent">>;
   history: { price: number }[];
   selected: boolean;
   onSelect: () => void;
@@ -106,26 +120,30 @@ interface WatchlistRowProps {
 
 function WatchlistRow({
   ticker,
-  priceData,
+  quote,
   history,
   selected,
   onSelect,
   onRemove,
 }: WatchlistRowProps) {
   const rowRef = useRef<HTMLTableRowElement>(null);
-  const prevDirection = useRef<string | null>(null);
+  const lastPrice = useRef<number | null>(null);
 
+  const price = quote.price;
+  const changePct = quote.change_percent;
+
+  // Flash on every price change, whether or not the direction is the same
   useEffect(() => {
-    if (!priceData || !rowRef.current) return;
-    const dir = priceData.direction;
-    if (dir === "flat" || dir === prevDirection.current) return;
-    prevDirection.current = dir;
+    if (price == null || !rowRef.current) return;
+    const previous = lastPrice.current;
+    lastPrice.current = price;
+    if (previous === null || price === previous) return;
 
     const el = rowRef.current;
     el.classList.remove("flash-up", "flash-down", "flash-fade");
     // Force reflow
     void el.offsetWidth;
-    el.classList.add(dir === "up" ? "flash-up" : "flash-down");
+    el.classList.add(price > previous ? "flash-up" : "flash-down");
 
     const timer = setTimeout(() => {
       el.classList.remove("flash-up", "flash-down");
@@ -133,14 +151,7 @@ function WatchlistRow({
     }, 50);
 
     return () => clearTimeout(timer);
-  }, [priceData]);
-
-  const price = priceData?.price;
-  const prevPrice = priceData?.previous_price;
-  const changePct =
-    price != null && prevPrice != null && prevPrice > 0
-      ? ((price - prevPrice) / prevPrice) * 100
-      : null;
+  }, [price]);
 
   return (
     <tr
