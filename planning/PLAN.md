@@ -8,7 +8,8 @@ update this file in the same change.
 
 Everything is on one origin under `/api`. Bodies are JSON. Tickers are trimmed and
 uppercased on input. Timestamps are ISO 8601 in UTC. Errors are
-`{"detail": "..."}`; a body of the wrong shape gives 422 with a list in `detail`.
+`{"detail": "..."}`; a body of the wrong shape gives 422 with a list of
+`{type, loc, msg}` in `detail`, which does not repeat the rejected input.
 
 | Method and path | Request | Success (200) | Errors |
 |---|---|---|---|

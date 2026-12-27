@@ -4,7 +4,9 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -38,6 +40,17 @@ app.include_router(chat_router)
 app.include_router(stream_router)
 app.include_router(portfolio_router)
 app.include_router(watchlist_router)
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error(request: Request, exc: RequestValidationError):
+    """Answer 422 like FastAPI does, but without echoing the rejected input.
+
+    The input may hold values that a JSON response cannot carry, such as NaN,
+    Infinity or a lone surrogate, and would turn the 422 into a 500.
+    """
+    errors = [{k: v for k, v in e.items() if k != "input"} for e in exc.errors()]
+    return JSONResponse({"detail": jsonable_encoder(errors)}, status_code=422)
 
 
 @app.get("/api/health")
