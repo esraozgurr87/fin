@@ -46,3 +46,36 @@ def test_update_stores_timestamp():
     entry = cache.get("AAPL")
     assert entry.timestamp is not None
     assert len(entry.timestamp) > 0
+
+
+def test_change_percent_is_measured_from_the_reference():
+    cache = PriceCache()
+    cache.update("AAPL", 101.0, reference_price=100.0)
+    entry = cache.update("AAPL", 110.0, reference_price=100.0)
+    assert entry.previous_price == 101.0
+    assert entry.change_percent == 10.0
+
+
+def test_reference_defaults_to_first_price_and_is_kept():
+    cache = PriceCache()
+    assert cache.update("AAPL", 100.0).change_percent == 0.0
+    cache.update("AAPL", 104.0)
+    assert cache.update("AAPL", 105.0).change_percent == 5.0
+
+
+def test_direction_agrees_with_published_prices():
+    """A move too small to show in the rounded price is flat."""
+    cache = PriceCache()
+    cache.update("AAPL", 100.004)
+    entry = cache.update("AAPL", 100.0049)
+    assert entry.price == entry.previous_price
+    assert entry.direction == "flat"
+
+
+def test_remove():
+    cache = PriceCache()
+    cache.update("AAPL", 100.0)
+    cache.remove("AAPL")
+    cache.remove("AAPL")  # already gone
+    assert cache.get("AAPL") is None
+    assert cache.get_all() == []

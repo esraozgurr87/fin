@@ -13,3 +13,7 @@ class MarketDataProvider(ABC):
     @abstractmethod
     async def stop(self) -> None:
         """Stop producing price updates."""
+
+    @abstractmethod
+    def set_tickers(self, tickers: list[str]) -> None:
+        """Follow exactly these tickers, and drop any others from the price cache."""

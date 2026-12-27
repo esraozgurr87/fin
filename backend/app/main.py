@@ -12,6 +12,7 @@ from app.chat import router as chat_router
 from app.database import init_db
 from app.market.provider import create_provider
 from app.market.stream import router as stream_router
+from app.market.tickers import load_tracked_tickers, start_ticker_sync, stop_ticker_sync
 from app.portfolio import router as portfolio_router
 from app.watchlist import router as watchlist_router
 from app.snapshots import start_snapshot_recorder, stop_snapshot_recorder
@@ -21,11 +22,13 @@ from app.snapshots import start_snapshot_recorder, stop_snapshot_recorder
 async def lifespan(app: FastAPI):
     """Initialize database, start market data provider and snapshot recorder."""
     await init_db()
-    provider = create_provider()
+    provider = create_provider(await load_tracked_tickers())
     await provider.start()
+    start_ticker_sync(provider)
     start_snapshot_recorder()
     yield
     stop_snapshot_recorder()
+    await stop_ticker_sync()
     await provider.stop()
 
 

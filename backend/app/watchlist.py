@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from app.database import get_db
 from app.market.cache import price_cache
+from app.market.tickers import normalize_ticker, sync_tickers
 
 router = APIRouter(prefix="/api/watchlist", tags=["watchlist"])
 
@@ -20,7 +21,20 @@ class WatchlistItem(BaseModel):
     ticker: str
     price: float | None = None
     previous_price: float | None = None
-    change_percent: float | None = None
+    change_percent: float | None = None  # daily change
+
+
+def _watchlist_item(ticker: str) -> WatchlistItem:
+    """Combine a ticker with its cached price, if there is one yet."""
+    update = price_cache.get(ticker)
+    if update is None:
+        return WatchlistItem(ticker=ticker)
+    return WatchlistItem(
+        ticker=ticker,
+        price=update.price,
+        previous_price=update.previous_price,
+        change_percent=update.change_percent,
+    )
 
 
 @router.get("", response_model=list[WatchlistItem])
@@ -32,22 +46,7 @@ async def get_watchlist():
             "SELECT ticker FROM watchlist WHERE user_id = 'default' ORDER BY added_at"
         )
         rows = await cursor.fetchall()
-        items = []
-        for row in rows:
-            ticker = row["ticker"]
-            update = price_cache.get(ticker)
-            if update:
-                prev = update.previous_price
-                change_pct = ((update.price - prev) / prev * 100) if prev else None
-                items.append(WatchlistItem(
-                    ticker=ticker,
-                    price=update.price,
-                    previous_price=prev,
-                    change_percent=round(change_pct, 2) if change_pct is not None else None,
-                ))
-            else:
-                items.append(WatchlistItem(ticker=ticker))
-        return items
+        return [_watchlist_item(row["ticker"]) for row in rows]
     finally:
         await db.close()
 
@@ -55,9 +54,10 @@ async def get_watchlist():
 @router.post("", response_model=WatchlistItem)
 async def add_ticker(body: AddTickerRequest):
     """Add a ticker to the watchlist."""
-    ticker = body.ticker.upper().strip()
-    if not ticker:
-        raise HTTPException(status_code=400, detail="Ticker is required")
+    try:
+        ticker = normalize_ticker(body.ticker)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     db = await get_db()
     try:
@@ -74,10 +74,11 @@ async def add_ticker(body: AddTickerRequest):
             (str(uuid.uuid4()), ticker, now),
         )
         await db.commit()
-        update = price_cache.get(ticker)
-        return WatchlistItem(ticker=ticker, price=update.price if update else None)
     finally:
         await db.close()
+
+    await sync_tickers()
+    return _watchlist_item(ticker)
 
 
 @router.delete("/{ticker}")
@@ -93,6 +94,8 @@ async def remove_ticker(ticker: str):
         await db.commit()
         if cursor.rowcount == 0:
             raise HTTPException(status_code=404, detail=f"{ticker} not in watchlist")
-        return {"ok": True}
     finally:
         await db.close()
+
+    await sync_tickers()
+    return {"ok": True}

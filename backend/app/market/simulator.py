@@ -3,6 +3,7 @@
 import asyncio
 import math
 import random
+import zlib
 
 import numpy as np
 
@@ -33,8 +34,27 @@ EVENT_MIN_PCT = 0.02
 EVENT_MAX_PCT = 0.05
 
 
+def _ticker_config(ticker: str) -> dict[str, float]:
+    """Return simulation parameters, inventing plausible ones for unknown tickers.
+
+    They derive from the symbol alone, so that a position in an unknown ticker is
+    still priced near its cost after a restart.
+    """
+    if ticker in TICKER_CONFIG:
+        return TICKER_CONFIG[ticker]
+    rng = random.Random(zlib.crc32(ticker.encode()))
+    return {
+        "seed": round(rng.uniform(20.0, 400.0), 2),
+        "drift": round(rng.uniform(0.04, 0.12), 3),
+        "vol": round(rng.uniform(0.20, 0.50), 3),
+    }
+
+
 def _build_correlation_matrix(tickers: list[str]) -> np.ndarray:
-    """Build a correlation matrix with tech and finance clusters."""
+    """Build a correlation matrix with tech and finance clusters.
+
+    Everything else, unknown tickers included, moves loosely with the market.
+    """
     n = len(tickers)
     corr = np.eye(n)
     for i in range(n):
@@ -52,21 +72,47 @@ def _build_correlation_matrix(tickers: list[str]) -> np.ndarray:
 class Simulator(MarketDataProvider):
     """GBM-based market data simulator."""
 
-    def __init__(self):
+    def __init__(self, tickers: list[str] | None = None):
         self._task: asyncio.Task | None = None
-        self._tickers = list(TICKER_CONFIG.keys())
-        self._prices = {t: cfg["seed"] for t, cfg in TICKER_CONFIG.items()}
         self._dt = UPDATE_INTERVAL / (252 * 6.5 * 3600)  # fraction of trading year
+        self._configs: dict[str, dict[str, float]] = {}
+        # Prices outlive tracking: a ticker that is dropped and added again resumes
+        # where it left off, with the same session open.
+        self._prices: dict[str, float] = {}
+        self._track(list(TICKER_CONFIG) if tickers is None else tickers)
+
+    def _track(self, tickers: list[str]) -> None:
+        """Simulate these tickers from now on."""
+        self._tickers = list(tickers)
+        for ticker in self._tickers:
+            if ticker not in self._configs:
+                self._configs[ticker] = _ticker_config(ticker)
+                self._prices[ticker] = self._configs[ticker]["seed"]
 
         # Precompute Cholesky decomposition for correlated random draws
         corr = _build_correlation_matrix(self._tickers)
         self._cholesky = np.linalg.cholesky(corr)
 
+    def set_tickers(self, tickers: list[str]) -> None:
+        """Follow exactly these tickers. New ones get a price straight away."""
+        before, after = set(self._tickers), set(tickers)
+        if before == after:
+            return
+        self._track(tickers)
+        for ticker in after - before:
+            self._publish(ticker)
+        for ticker in before - after:
+            price_cache.remove(ticker)
+
+    def _publish(self, ticker: str) -> None:
+        """Write a ticker's price to the cache. The session opened at its seed price."""
+        price_cache.update(ticker, self._prices[ticker], self._configs[ticker]["seed"])
+
     async def start(self) -> None:
         """Start the simulation loop."""
         # Seed initial prices into cache
-        for ticker, price in self._prices.items():
-            price_cache.update(ticker, price)
+        for ticker in self._tickers:
+            self._publish(ticker)
         self._task = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
@@ -92,7 +138,7 @@ class Simulator(MarketDataProvider):
         z_correlated = self._cholesky @ z_independent
 
         for i, ticker in enumerate(self._tickers):
-            cfg = TICKER_CONFIG[ticker]
+            cfg = self._configs[ticker]
             drift = cfg["drift"]
             vol = cfg["vol"]
             s = self._prices[ticker]
@@ -109,4 +155,4 @@ class Simulator(MarketDataProvider):
 
             new_price = max(new_price, 0.01)  # floor at 1 cent
             self._prices[ticker] = new_price
-            price_cache.update(ticker, new_price)
+            self._publish(ticker)

@@ -13,9 +13,21 @@ class PriceCache:
         self._prices: dict[str, PriceUpdate] = {}
         self._event = asyncio.Event()
 
-    def update(self, ticker: str, price: float) -> PriceUpdate:
-        """Update price for a ticker and return the PriceUpdate."""
+    def update(
+        self, ticker: str, price: float, reference_price: float | None = None
+    ) -> PriceUpdate:
+        """Update price for a ticker and return the PriceUpdate.
+
+        The daily change is measured against reference_price. Without one, the
+        ticker keeps the reference it had, or starts from this first price.
+        """
         prev = self._prices.get(ticker)
+        if reference_price is None:
+            reference_price = prev.reference_price if prev else price
+        change_percent = (price - reference_price) / reference_price * 100
+
+        # Compare prices as published, so direction always agrees with them.
+        price = round(price, 2)
         previous_price = prev.price if prev else price
 
         if price > previous_price:
@@ -27,15 +39,21 @@ class PriceCache:
 
         update = PriceUpdate(
             ticker=ticker,
-            price=round(price, 2),
-            previous_price=round(previous_price, 2),
+            price=price,
+            previous_price=previous_price,
             timestamp=datetime.now(timezone.utc).isoformat(),
             direction=direction,
+            change_percent=round(change_percent, 2),
+            reference_price=reference_price,
         )
         self._prices[ticker] = update
         self._event.set()
         self._event.clear()
         return update
+
+    def remove(self, ticker: str) -> None:
+        """Forget a ticker. Does nothing if it is not cached."""
+        self._prices.pop(ticker, None)
 
     def get_all(self) -> list[PriceUpdate]:
         """Return latest prices for all tickers."""

@@ -5,11 +5,13 @@ import math
 import numpy as np
 import pytest
 
+from app.market.cache import price_cache
 from app.market.simulator import (
     TICKER_CONFIG,
     TECH_TICKERS,
     FINANCE_TICKERS,
     _build_correlation_matrix,
+    _ticker_config,
     Simulator,
 )
 
@@ -99,3 +101,67 @@ def test_simulator_price_floor():
     sim._step()
     for ticker in sim._prices:
         assert sim._prices[ticker] >= 0.01
+
+
+@pytest.fixture
+def clean_cache():
+    price_cache._prices.clear()
+    yield price_cache
+    price_cache._prices.clear()
+
+
+def test_unknown_ticker_gets_plausible_stable_parameters():
+    cfg = _ticker_config("SNAP")
+    assert 20 <= cfg["seed"] <= 400
+    assert 0 < cfg["drift"] < 0.2
+    assert 0.1 < cfg["vol"] < 0.6
+    assert _ticker_config("SNAP") == cfg
+    assert _ticker_config("PYPL") != cfg
+
+
+def test_correlation_matrix_with_unknown_tickers():
+    tickers = [*TICKER_CONFIG, "SNAP", "PYPL"]
+    corr = _build_correlation_matrix(tickers)
+    assert corr[tickers.index("SNAP"), tickers.index("AAPL")] == 0.2
+    np.linalg.cholesky(corr)
+
+
+def test_added_ticker_is_priced_immediately_and_then_moves(clean_cache):
+    sim = Simulator(["AAPL"])
+    sim.set_tickers(["AAPL", "SNAP"])
+    first = clean_cache.get("SNAP")
+    assert first.price == _ticker_config("SNAP")["seed"]
+    assert first.change_percent == 0.0
+
+    before = sim._prices["SNAP"]
+    sim._step()
+    assert sim._prices["SNAP"] != before
+
+
+def test_dropped_ticker_leaves_the_cache_and_resumes_when_added_again(clean_cache):
+    sim = Simulator(["AAPL", "SNAP"])
+    sim._prices["SNAP"] = _ticker_config("SNAP")["seed"] * 1.1
+    sim.set_tickers(["AAPL"])
+    sim._step()
+    assert clean_cache.get("SNAP") is None
+
+    sim.set_tickers(["AAPL", "SNAP"])
+    assert clean_cache.get("SNAP").change_percent == pytest.approx(10.0, abs=0.01)
+
+
+def test_daily_change_is_measured_from_the_session_open(clean_cache):
+    sim = Simulator(["AAPL"])
+    for _ in range(50):
+        sim._step()
+    update = clean_cache.get("AAPL")
+    expected = (sim._prices["AAPL"] / TICKER_CONFIG["AAPL"]["seed"] - 1) * 100
+    assert update.change_percent == pytest.approx(expected, abs=0.01)
+
+
+def test_simulator_can_follow_no_tickers(clean_cache):
+    sim = Simulator([])
+    sim._step()
+    sim.set_tickers(["AAPL"])
+    sim.set_tickers([])
+    sim._step()
+    assert clean_cache.get_all() == []
