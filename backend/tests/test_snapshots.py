@@ -1,6 +1,7 @@
 """Tests for the background snapshot recorder."""
 
 import asyncio
+import threading
 
 import pytest
 
@@ -19,12 +20,16 @@ def clean_prices():
 
 @pytest.fixture
 async def recorder(db):
-    """Start the recorder on demand and always stop it."""
+    """Start the recorder on demand, and always stop it.
+
+    Stopping may interrupt a database call. Its worker thread still reports back to
+    the event loop, so let it finish before pytest closes the loop.
+    """
     yield snapshots.start_snapshot_recorder
-    task = snapshots._task
     snapshots.stop_snapshot_recorder()
-    if task:
-        await asyncio.gather(task, return_exceptions=True)
+    async with asyncio.timeout(3):
+        while any("_connection_worker" in t.name for t in threading.enumerate()):
+            await asyncio.sleep(0.005)
 
 
 async def hold_aapl():
@@ -54,7 +59,7 @@ async def wait_for_snapshot():
     return values
 
 
-async def test_app_startup_records_initial_snapshot(db, monkeypatch):
+async def test_app_startup_records_initial_snapshot(recorder, monkeypatch):
     monkeypatch.delenv("MASSIVE_API_KEY", raising=False)
     async with app.router.lifespan_context(app):
         assert await wait_for_snapshot() == [10000.0]
