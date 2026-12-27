@@ -158,3 +158,33 @@ async def test_pnl_calculation(client):
     # Current price == avg_cost == 150, so PnL should be 0
     assert pos["unrealized_pnl"] == 0.0
     assert pos["pnl_percent"] == 0.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quantity", ["NaN", "Infinity", "-Infinity", "1e999"])
+async def test_non_finite_quantity(client, quantity):
+    # Sent as raw text: Python's JSON parser accepts these, but httpx won't send them.
+    resp = await client.post(
+        "/api/portfolio/trade",
+        content='{"ticker": "AAPL", "side": "buy", "quantity": %s}' % quantity,
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp.status_code == 400
+    assert "finite" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_total_unrealized_pnl(client):
+    assert (await client.get("/api/portfolio")).json()["unrealized_pnl"] == 0.0
+
+    for ticker in ("AAPL", "TSLA"):
+        await client.post(
+            "/api/portfolio/trade",
+            json={"ticker": ticker, "quantity": 10, "side": "buy"},
+        )
+    price_cache.update("AAPL", 170.0)  # +200
+    price_cache.update("TSLA", 245.0)  # -50
+
+    data = (await client.get("/api/portfolio")).json()
+    assert data["unrealized_pnl"] == 150.0
+    assert data["total_value"] == 10150.0
