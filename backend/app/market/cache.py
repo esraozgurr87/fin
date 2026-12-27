@@ -43,7 +43,7 @@ class PriceCache:
             previous_price=previous_price,
             timestamp=datetime.now(timezone.utc).isoformat(),
             direction=direction,
-            change_percent=round(change_percent, 2),
+            change_percent=round(change_percent, 2) + 0.0,  # + 0.0 turns -0.0 into 0.0
             reference_price=reference_price,
         )
         self._prices[ticker] = update

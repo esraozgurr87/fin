@@ -79,3 +79,9 @@ def test_remove():
     cache.remove("AAPL")  # already gone
     assert cache.get("AAPL") is None
     assert cache.get_all() == []
+
+
+def test_change_percent_is_never_negative_zero():
+    cache = PriceCache()
+    entry = cache.update("AAPL", 99.9999, reference_price=100.0)
+    assert str(entry.change_percent) == "0.0"
