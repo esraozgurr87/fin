@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, within, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, within, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import Watchlist from "@/components/Watchlist";
 
@@ -243,23 +243,28 @@ describe("Watchlist", () => {
       { ticker: "MSFT" },
     ]);
     const onSelect = vi.fn();
-    const watchlist = (selectedTicker: string | null) => (
-      <Watchlist
-        prices={{}}
-        priceHistory={{}}
-        selectedTicker={selectedTicker}
-        onSelectTicker={onSelect}
-      />
-    );
+    // The selection happens in an effect that can run after the rows appear, so
+    // use act() to load the watchlist and flush effects before asserting.
+    const renderLoaded = (selectedTicker: string | null) =>
+      act(async () =>
+        render(
+          <Watchlist
+            prices={{}}
+            priceHistory={{}}
+            selectedTicker={selectedTicker}
+            onSelectTicker={onSelect}
+          />
+        )
+      );
 
-    const { unmount } = render(watchlist(null));
-    await screen.findByText("AAPL");
+    const { unmount } = await renderLoaded(null);
+    expect(screen.getByText("AAPL")).toBeInTheDocument();
     expect(onSelect.mock.calls).toEqual([["AAPL"]]);
     unmount();
 
     onSelect.mockClear();
-    render(watchlist("MSFT"));
-    await screen.findByText("AAPL");
+    await renderLoaded("MSFT");
+    expect(screen.getByText("AAPL")).toBeInTheDocument();
     expect(onSelect).not.toHaveBeenCalled();
   });
 
