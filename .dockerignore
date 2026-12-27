@@ -3,11 +3,14 @@
 .runtime
 .claude
 .logs
-.env
 /db/
 **/db/finally.db*
-node_modules/
-__pycache__/
-.venv/
-.next/
-out/
+
+# Unlike .gitignore, a pattern without **/ matches only at the context root.
+**/.env
+**/node_modules/
+**/__pycache__/
+**/.pytest_cache/
+**/.venv/
+**/.next/
+**/out/
