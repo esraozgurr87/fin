@@ -4,7 +4,8 @@
 .claude
 .logs
 .env
-db/
+/db/
+**/db/finally.db*
 node_modules/
 __pycache__/
 .venv/

@@ -1,66 +1,30 @@
 """SQLite database with lazy initialization."""
 
+import json
 import os
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 import aiosqlite
+from dotenv import load_dotenv
 
-DB_PATH = os.environ.get("DB_PATH", "db/finally.db")
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = BACKEND_DIR.parent
 
-SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS users_profile (
-    id TEXT PRIMARY KEY DEFAULT 'default',
-    cash_balance REAL DEFAULT 10000.0,
-    created_at TEXT
-);
+# For non-Docker runs. Variables already set in the environment win. This runs at
+# import time so that DB_PATH below, and everything read later, can come from .env.
+load_dotenv(PROJECT_ROOT / ".env", override=False)
 
-CREATE TABLE IF NOT EXISTS watchlist (
-    id TEXT PRIMARY KEY,
-    user_id TEXT DEFAULT 'default',
-    ticker TEXT,
-    added_at TEXT,
-    UNIQUE(user_id, ticker)
-);
+# Absolute by default, so the file does not depend on the working directory. In the
+# container this is /app/db/finally.db, which is where the volume is mounted.
+DB_PATH = os.environ.get("DB_PATH") or str(PROJECT_ROOT / "db" / "finally.db")
 
-CREATE TABLE IF NOT EXISTS positions (
-    id TEXT PRIMARY KEY,
-    user_id TEXT DEFAULT 'default',
-    ticker TEXT,
-    quantity REAL,
-    avg_cost REAL,
-    updated_at TEXT,
-    UNIQUE(user_id, ticker)
-);
+SCHEMA_SQL = (BACKEND_DIR / "db" / "schema.sql").read_text(encoding="utf-8")
+_SEED = json.loads((BACKEND_DIR / "db" / "seed.json").read_text(encoding="utf-8"))
 
-CREATE TABLE IF NOT EXISTS trades (
-    id TEXT PRIMARY KEY,
-    user_id TEXT DEFAULT 'default',
-    ticker TEXT,
-    side TEXT,
-    quantity REAL,
-    price REAL,
-    executed_at TEXT
-);
-
-CREATE TABLE IF NOT EXISTS portfolio_snapshots (
-    id TEXT PRIMARY KEY,
-    user_id TEXT DEFAULT 'default',
-    total_value REAL,
-    recorded_at TEXT
-);
-
-CREATE TABLE IF NOT EXISTS chat_messages (
-    id TEXT PRIMARY KEY,
-    user_id TEXT DEFAULT 'default',
-    role TEXT,
-    content TEXT,
-    actions TEXT,
-    created_at TEXT
-);
-"""
-
-DEFAULT_TICKERS = ["AAPL", "GOOGL", "MSFT", "AMZN", "TSLA", "NVDA", "META", "JPM", "V", "NFLX"]
+DEFAULT_CASH_BALANCE: float = _SEED["cash_balance"]
+DEFAULT_TICKERS: list[str] = _SEED["watchlist"]
 
 
 async def get_db() -> aiosqlite.Connection:
@@ -72,27 +36,44 @@ async def get_db() -> aiosqlite.Connection:
 
 
 async def init_db():
-    """Create schema and seed data if needed."""
+    """Create any missing tables and seed defaults if needed.
+
+    Handles a database file that is absent, empty or partial. Existing data is left
+    alone; in particular, tickers the user removed are not added back.
+    """
     os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
 
     db = await get_db()
     try:
-        await db.executescript(SCHEMA_SQL)
+        cursor = await db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'watchlist'"
+        )
+        had_watchlist_table = await cursor.fetchone() is not None
 
-        # Check if seed data exists
-        cursor = await db.execute("SELECT COUNT(*) FROM users_profile")
-        row = await cursor.fetchone()
-        if row[0] == 0:
-            now = datetime.now(timezone.utc).isoformat()
-            await db.execute(
-                "INSERT INTO users_profile (id, cash_balance, created_at) VALUES (?, ?, ?)",
-                ("default", 10000.0, now),
+        # Schema and seed share one transaction: an interrupted first run must not
+        # leave an unseeded watchlist that looks like one the user emptied.
+        await db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA_SQL)
+
+        now = datetime.now(timezone.utc).isoformat()
+        cursor = await db.execute(
+            "INSERT OR IGNORE INTO users_profile (id, cash_balance, created_at) "
+            "VALUES ('default', ?, ?)",
+            (DEFAULT_CASH_BALANCE, now),
+        )
+        profile_created = cursor.rowcount == 1
+
+        cursor = await db.execute(
+            "SELECT 1 FROM watchlist WHERE user_id = 'default' LIMIT 1"
+        )
+        watchlist_empty = await cursor.fetchone() is None
+
+        # An empty watchlist next to an existing profile is the user's own choice.
+        if watchlist_empty and (profile_created or not had_watchlist_table):
+            await db.executemany(
+                "INSERT INTO watchlist (id, user_id, ticker, added_at) "
+                "VALUES (?, 'default', ?, ?)",
+                [(str(uuid.uuid4()), ticker, now) for ticker in DEFAULT_TICKERS],
             )
-            for ticker in DEFAULT_TICKERS:
-                await db.execute(
-                    "INSERT INTO watchlist (id, user_id, ticker, added_at) VALUES (?, ?, ?, ?)",
-                    (str(uuid.uuid4()), "default", ticker, now),
-                )
-            await db.commit()
+        await db.commit()
     finally:
         await db.close()

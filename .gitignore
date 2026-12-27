@@ -11,9 +11,10 @@ __pycache__/
 # Environment
 .env
 
-# Database
-db/
-**/db/finally.db
+# Database (runtime files only; backend/db/ holds the tracked schema and seed)
+/db/*
+!/db/.gitkeep
+**/db/finally.db*
 
 # Next.js
 .next/
